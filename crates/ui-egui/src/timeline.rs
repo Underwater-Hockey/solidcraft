@@ -277,18 +277,28 @@ pub(crate) fn hovered_feature(app: &SolveApp) -> Option<u64> {
 /// profile or construction feature picked there.
 pub(crate) fn picked_feature(app: &SolveApp) -> Option<u64> {
     use solidcraft_engine::Sel;
+    picked_geometry_feature(app).or_else(|| {
+        app.session.selection.iter().find_map(|selection| match selection {
+            Sel::Profile { sketch, .. }
+            | Sel::ExternalSketchCurve { sketch, .. }
+            | Sel::ExternalSketchPoint { sketch, .. }
+            | Sel::PlacedSketchPoint { sketch, .. }
+            | Sel::SketchCurve { sketch: Some(sketch), .. } => sketch_feature(app, *sketch),
+            Sel::SketchCurve { sketch: None, .. } | Sel::SketchPoint { .. } | Sel::SketchMidpoint { .. } => {
+                app.session.active_sketch.and_then(|sketch| sketch_feature(app, sketch))
+            }
+            Sel::Plane { name } | Sel::Axis { name } | Sel::ConstructionPoint { name } => construction_feature(app, name),
+            _ => None,
+        })
+    })
+}
+
+/// The feature of the first face or edge picked in the view: the one the history scrolls to.
+/// A picked sketch or construction feature lights its item without scrolling to it.
+fn picked_geometry_feature(app: &SolveApp) -> Option<u64> {
     app.session.selection.iter().find_map(|selection| match selection {
-        Sel::Face { body, index, .. } => geometry_feature(app, body, Some(*index)),
-        Sel::Edge { body, .. } => geometry_feature(app, body, None),
-        Sel::Profile { sketch, .. }
-        | Sel::ExternalSketchCurve { sketch, .. }
-        | Sel::ExternalSketchPoint { sketch, .. }
-        | Sel::PlacedSketchPoint { sketch, .. }
-        | Sel::SketchCurve { sketch: Some(sketch), .. } => sketch_feature(app, *sketch),
-        Sel::SketchCurve { sketch: None, .. } | Sel::SketchPoint { .. } | Sel::SketchMidpoint { .. } => {
-            app.session.active_sketch.and_then(|sketch| sketch_feature(app, sketch))
-        }
-        Sel::Plane { name } | Sel::Axis { name } | Sel::ConstructionPoint { name } => construction_feature(app, name),
+        solidcraft_engine::Sel::Face { body, index, .. } => geometry_feature(app, body, Some(*index)),
+        solidcraft_engine::Sel::Edge { body, .. } => geometry_feature(app, body, None),
         _ => None,
     })
 }
@@ -302,7 +312,7 @@ pub(crate) fn from_view(app: &SolveApp) -> [Option<u64>; 2] {
 /// once per pick; the history stays where it is while the pick does not change.
 pub(crate) fn follow_view_pick(app: &mut SolveApp) {
     crate::browser::sync_reveals(app);
-    let picked = picked_feature(app);
+    let picked = picked_geometry_feature(app);
     if picked == app.tree.view_pick {
         return;
     }
@@ -4940,7 +4950,7 @@ mod tests {
         let sketch = h.app.session.doc.find_feature("MySketch").unwrap().id;
         let lid = h.app.session.doc.find_feature("Lid").unwrap().id;
         h.frames(2);
-        let point = solidcore_record::Vec3::ZERO;
+        let point = solidcraft_kernel::api::Vec3::ZERO;
         let curve = Hit::SketchCurve { sketch, id: "l1".into(), straight: true, point, ink_frame: None };
         for (hit, lit, what) in [
             (curve, Some(sketch), "a curve of the sketch"),
@@ -4956,6 +4966,9 @@ mod tests {
         assert_eq!(super::from_view(&h.app), [None, Some(sketch)], "a profile picked in the view");
         h.app.session.selection = vec![Sel::Plane { name: "Lid".into() }];
         assert_eq!(super::from_view(&h.app), [None, Some(lid)], "a construction plane picked in the view");
+        h.app.tree.timeline_reveal = None;
+        super::follow_view_pick(&mut h.app);
+        assert_eq!(h.app.tree.timeline_reveal, None, "a pick that is no face or edge lights the item without scrolling to it");
     }
 
     #[test]
